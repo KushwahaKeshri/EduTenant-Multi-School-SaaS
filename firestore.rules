@@ -1,0 +1,375 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() && request.auth.token.role == 'SUPER_ADMIN';
+    }
+
+    function getUserSchoolId() {
+      return request.auth.token.schoolId;
+    }
+
+    function isSchoolAdmin(schoolId) {
+      return isAuthenticated() && (
+        isSuperAdmin() ||
+        (request.auth.token.role == 'SCHOOL_ADMIN' && getUserSchoolId() == schoolId)
+      );
+    }
+
+    function isStaffOrTeacher(schoolId) {
+      return isAuthenticated() && (
+        isSuperAdmin() ||
+        (getUserSchoolId() == schoolId && (
+          request.auth.token.role == 'SCHOOL_ADMIN' ||
+          request.auth.token.role == 'TEACHER' ||
+          request.auth.token.role == 'STAFF' ||
+          request.auth.token.role == 'ACCOUNTANT'
+        ))
+      );
+    }
+
+    function isAccountantOrAdmin(schoolId) {
+      return isAuthenticated() && (
+        isSuperAdmin() ||
+        (getUserSchoolId() == schoolId && (
+          request.auth.token.role == 'SCHOOL_ADMIN' ||
+          request.auth.token.role == 'ACCOUNTANT'
+        ))
+      );
+    }
+
+    function belongsToSchool(schoolId) {
+      return isAuthenticated() && (
+        isSuperAdmin() ||
+        getUserSchoolId() == schoolId
+      );
+    }
+
+    // 1. Schools
+    match /schools/{schoolId} {
+      allow read: if true; // Public directory & landing page
+      allow create, update, delete: if isSuperAdmin() || (isSchoolAdmin(schoolId) && request.resource.data.id == schoolId);
+    }
+
+    // 2. Users
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (
+        isSuperAdmin() ||
+        request.auth.uid == userId ||
+        belongsToSchool(resource.data.schoolId)
+      );
+      allow create: if isSuperAdmin() || isSchoolAdmin(request.resource.data.schoolId);
+      allow update: if isSuperAdmin() || request.auth.uid == userId || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if isSuperAdmin() || isSchoolAdmin(resource.data.schoolId);
+    }
+
+    // 3. Subscriptions & Audit Logs
+    match /subscriptions/{subId} {
+      allow read: if isSuperAdmin() || isSchoolAdmin(resource.data.schoolId);
+      allow write: if isSuperAdmin();
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isSuperAdmin() || isSchoolAdmin(resource.data.schoolId);
+      allow create: if isAuthenticated();
+      allow update, delete: if false; // Append-only audit trail
+    }
+
+    // 4. Students & Enrollments (Module 2)
+    match /students/{studentId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Historical entity cannot be hard-deleted
+    }
+
+    match /studentEnrollments/{enrollmentId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Historical enrollment records are immutable & cannot be deleted
+    }
+
+    match /parents/{parentId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false;
+    }
+
+    match /studentParents/{linkId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false;
+    }
+
+    // 5. Academic Hierarchy & Faculty (Module 3)
+    match /academicYears/{yearId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Archive only
+    }
+
+    match /classes/{classId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Archive only; no hard delete
+    }
+
+    match /sections/{sectionId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Archive only; no hard delete
+    }
+
+    match /subjects/{subjectId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Archive only; no hard delete
+    }
+
+    match /classSubjects/{id} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false;
+    }
+
+    match /teachers/{teacherId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Use INACTIVE / RESIGNED / ARCHIVED rather than hard deletion
+    }
+
+    match /teacherAssignments/{id} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Historical assignments must be retained / archived
+    }
+
+    // 6. Attendance Foundation (Module 4)
+    match /studentAttendance/{attId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isStaffOrTeacher(request.resource.data.schoolId);
+      allow delete: if false; // Historical attendance records cannot be deleted
+    }
+
+    match /teacherAttendance/{attId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isStaffOrTeacher(request.resource.data.schoolId);
+      allow delete: if false; // Historical attendance records cannot be deleted
+    }
+
+    match /attendanceSettings/{id} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+    }
+
+    match /calendarEvents/{id} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if isSchoolAdmin(resource.data.schoolId);
+    }
+
+    match /attendanceCorrections/{id} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create: if isStaffOrTeacher(request.resource.data.schoolId);
+      allow update: if isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Correction requests remain immutable after processing
+    }
+
+    // 7. Examination, Marks & Report Cards (Module 5)
+    match /gradingSchemes/{id} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if isSchoolAdmin(resource.data.schoolId);
+    }
+
+    match /exams/{examId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Historical exams cannot be hard deleted; ARCHIVE only
+    }
+
+    match /examSchedules/{scheduleId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Historical schedules cannot be hard deleted
+    }
+
+    match /examMarks/{markId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isStaffOrTeacher(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Historical exam marks cannot be hard deleted; VOID only
+    }
+
+    match /markCorrectionRequests/{reqId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create: if isStaffOrTeacher(request.resource.data.schoolId);
+      allow update: if isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Correction requests must be permanently retained for audit
+    }
+
+    match /reportCards/{reportCardId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isSchoolAdmin(request.resource.data.schoolId) || isSchoolAdmin(resource.data.schoolId);
+      allow delete: if false; // Published report card snapshots are immutable historical records
+    }
+
+    // 8. Fees, Billing, Financial Ledger & Online Payments (Module 6)
+    match /feeCategories/{catId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isAccountantOrAdmin(request.resource.data.schoolId) || isAccountantOrAdmin(resource.data.schoolId);
+      allow delete: if false; // Archive only
+    }
+
+    match /feeStructures/{structId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isAccountantOrAdmin(request.resource.data.schoolId) || isAccountantOrAdmin(resource.data.schoolId);
+      allow delete: if false; // Archive only
+    }
+
+    match /feeComponents/{compId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isAccountantOrAdmin(request.resource.data.schoolId) || isAccountantOrAdmin(resource.data.schoolId);
+      allow delete: if false;
+    }
+
+    match /studentFeeAccounts/{accId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isAccountantOrAdmin(request.resource.data.schoolId) || isAccountantOrAdmin(resource.data.schoolId);
+      allow delete: if false;
+    }
+
+    match /lateFeePolicies/{polId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow write: if isAccountantOrAdmin(request.resource.data.schoolId) || isAccountantOrAdmin(resource.data.schoolId);
+    }
+
+    match /discounts/{discId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isAccountantOrAdmin(request.resource.data.schoolId) || isAccountantOrAdmin(resource.data.schoolId);
+      allow delete: if false;
+    }
+
+    match /scholarships/{schId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isAccountantOrAdmin(request.resource.data.schoolId) || isAccountantOrAdmin(resource.data.schoolId);
+      allow delete: if false;
+    }
+
+    match /invoices/{invoiceId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isAccountantOrAdmin(request.resource.data.schoolId) || isAccountantOrAdmin(resource.data.schoolId);
+      allow delete: if false; // Invoices are immutable financial documents; VOID only
+    }
+
+    match /invoiceLineItems/{itemId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isAccountantOrAdmin(request.resource.data.schoolId) || isAccountantOrAdmin(resource.data.schoolId);
+      allow delete: if false; // Historical snapshots cannot be deleted
+    }
+
+    match /paymentTransactions/{payId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isAccountantOrAdmin(request.resource.data.schoolId) || isAccountantOrAdmin(resource.data.schoolId);
+      allow delete: if false; // Payment records are immutable financial truth
+    }
+
+    match /receipts/{receiptId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isAccountantOrAdmin(request.resource.data.schoolId) || isAccountantOrAdmin(resource.data.schoolId);
+      allow delete: if false; // Receipts are permanent immutable snapshots
+    }
+
+    match /refundRecords/{refId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isAccountantOrAdmin(request.resource.data.schoolId) || isAccountantOrAdmin(resource.data.schoolId);
+      allow delete: if false; // Refund audit records are permanent
+    }
+
+    match /financialAdjustments/{adjId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create, update: if isAccountantOrAdmin(request.resource.data.schoolId) || isAccountantOrAdmin(resource.data.schoolId);
+      allow delete: if false;
+    }
+
+    match /feeLedgerEntries/{entryId} {
+      allow read: if belongsToSchool(resource.data.schoolId);
+      allow create: if isAccountantOrAdmin(request.resource.data.schoolId);
+      allow update, delete: if false; // APPEND-ONLY LEDGER IS STRICTLY IMMUTABLE
+    }
+
+    // 10. Module 9: Public Website & Content Management System (CMS)
+    match /websiteConfigs/{configId} {
+      allow read: if true; // Public website branding & structure configuration
+      allow write: if isSchoolAdmin(request.resource.data.schoolId) || (resource != null && isSchoolAdmin(resource.data.schoolId));
+    }
+
+    match /facilities/{facilityId} {
+      allow read: if resource.data.isPublished == true || isSchoolAdmin(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId) || (resource != null && isSchoolAdmin(resource.data.schoolId));
+    }
+
+    match /galleryAlbums/{albumId} {
+      allow read: if resource.data.isPublished == true || isSchoolAdmin(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId) || (resource != null && isSchoolAdmin(resource.data.schoolId));
+    }
+
+    match /galleryMedia/{mediaId} {
+      allow read: if resource.data.isPublished == true || isSchoolAdmin(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId) || (resource != null && isSchoolAdmin(resource.data.schoolId));
+    }
+
+    match /schoolEvents/{eventId} {
+      allow read: if (resource.data.isPublished == true && resource.data.isPublic == true) || isSchoolAdmin(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId) || (resource != null && isSchoolAdmin(resource.data.schoolId));
+    }
+
+    match /schoolNews/{newsId} {
+      allow read: if resource.data.status == 'PUBLISHED' || isSchoolAdmin(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId) || (resource != null && isSchoolAdmin(resource.data.schoolId));
+    }
+
+    match /schoolAchievements/{achId} {
+      allow read: if resource.data.isPublished == true || isSchoolAdmin(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId) || (resource != null && isSchoolAdmin(resource.data.schoolId));
+    }
+
+    match /schoolVlogs/{vlogId} {
+      allow read: if resource.data.status == 'PUBLISHED' || isSchoolAdmin(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId) || (resource != null && isSchoolAdmin(resource.data.schoolId));
+    }
+
+    match /schoolFaqs/{faqId} {
+      allow read: if resource.data.isPublished == true || isSchoolAdmin(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId) || (resource != null && isSchoolAdmin(resource.data.schoolId));
+    }
+
+    match /schoolDownloads/{dlId} {
+      allow read: if resource.data.isPublished == true || isSchoolAdmin(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId) || (resource != null && isSchoolAdmin(resource.data.schoolId));
+    }
+
+    match /schoolDomains/{domainId} {
+      allow read: if isSuperAdmin() || isSchoolAdmin(resource.data.schoolId);
+      allow write: if isSuperAdmin() || isSchoolAdmin(request.resource.data.schoolId);
+    }
+
+    match /publicInquiries/{inqId} {
+      allow create: if true; // Public prospective students/parents may submit inquiries
+      allow read, update, delete: if isSchoolAdmin(resource.data.schoolId) || isSuperAdmin();
+    }
+
+    match /teacherPublicProfiles/{profileId} {
+      allow read: if resource.data.isPublic == true || isSchoolAdmin(resource.data.schoolId);
+      allow write: if isSchoolAdmin(request.resource.data.schoolId) || (resource != null && isSchoolAdmin(resource.data.schoolId));
+    }
+
+    match /contentVersions/{versionId} {
+      allow read, write: if isSchoolAdmin(request.resource.data.schoolId) || (resource != null && isSchoolAdmin(resource.data.schoolId));
+    }
+  }
+}

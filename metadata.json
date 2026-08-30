@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix EduTenant Multi-School SaaS",
+  "description": "Production-grade multi-tenant School Management SaaS platform with robust tenant isolation, role-based access control, school onboarding, and secure authentication.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
